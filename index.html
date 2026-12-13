@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>隨機森林實驗室｜自己畫資料訓練</title>
+<style>
+:root{--bg:#10140f;--card:#1b2118;--ink:#f0f4e8;--mut:#aeb8a0;--acc:#8fd14f;--line:#39452f}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 6px;max-width:1080px;margin:auto}h1{margin:0 0 6px;font-size:1.55rem}.sub{color:var(--mut);margin:0}
+main{max-width:1080px;margin:auto;padding:14px 16px 30px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}label{color:var(--mut);font-size:.92rem}
+button,select{font:inherit}button{background:#28331f;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:8px 13px;cursor:pointer}
+button:hover,button.on{background:var(--acc);color:#14200a;border-color:var(--acc);font-weight:700}
+select{background:#28331f;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px}
+input[type=range]{accent-color:var(--acc)}
+#board{width:100%;max-width:640px;aspect-ratio:1;display:block;margin:auto;background:#0a0d08;border:1px solid var(--line);border-radius:12px;touch-action:none;cursor:crosshair}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}.stat{background:#12170f;border:1px solid var(--line);border-radius:10px;padding:9px}.stat b{display:block;font-size:1.15rem;color:var(--acc)}.stat span{color:var(--mut);font-size:.85rem}
+.vote{display:flex;align-items:center;gap:8px;margin:6px 0}.vote .bar{flex:1;height:18px;background:#0a0d08;border:1px solid var(--line);border-radius:6px;overflow:hidden}.vote .fill{height:100%}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:-1px}
+footer{color:var(--mut);font-size:.88rem;border-top:1px solid var(--line);padding-top:12px}
+@media(min-width:760px){.stats{grid-template-columns:repeat(5,1fr)}h1{font-size:2rem}.cols{display:grid;grid-template-columns:1.4fr 1fr;gap:14px}}
+</style>
+</head>
+<body>
+<header>
+<h1>🌲 隨機森林實驗室：自己畫資料、真的訓練</h1>
+<p class="sub">在畫布上點按／拖曳加入不同類別的點，或載入預設資料集；頁面會真的用 Gini 不純度切分、bootstrap 抽樣與特徵子抽樣訓練一座隨機森林，並畫出決策邊界熱圖。</p>
+</header>
+<main>
+<section class="card">
+<div class="row" id="dsRow" aria-label="預設資料集"></div>
+<div class="row">
+<span>畫筆：</span>
+<button data-brush="0" class="brush on"><span class="dot" style="background:#ff6b6b"></span> 類別 A</button>
+<button data-brush="1" class="brush"><span class="dot" style="background:#4dabff"></span> 類別 B</button>
+<button data-brush="2" class="brush"><span class="dot" style="background:#ffd43b"></span> 類別 C</button>
+<button data-brush="probe" class="brush">🎯 探針（查投票）</button>
+<button data-brush="erase" class="brush">🧽 橡皮擦</button>
+</div>
+<canvas id="board" width="720" height="720"></canvas>
+<p class="sub" id="hint">點按或拖曳畫布加入資料點（放開後自動重新訓練）。切到「探針」後點任意位置，看每棵樹怎麼投票。</p>
+<div class="row">
+<label>樹的數量 <input type="range" id="rngTrees" min="1" max="101" step="2" value="31"> <strong id="vTrees">31</strong></label>
+<label>最大深度 <input type="range" id="rngDepth" min="1" max="14" value="8"> <strong id="vDepth">8</strong></label>
+<label>葉節點最少樣本 <input type="range" id="rngLeaf" min="1" max="20" value="2"> <strong id="vLeaf">2</strong></label>
+</div>
+<div class="row">
+<label>每節點候選特徵 <select id="selFeat"><option value="1" selected>1（√2，經典隨機森林）</option><option value="2">2（全部，接近 bagging）</option></select></label>
+<label><input type="checkbox" id="chkBoot" checked> Bootstrap 抽樣（關閉則每棵樹用全部資料）</label>
+</div>
+<div class="row">
+<button id="btnTrain">🌲 重新訓練</button>
+<button id="btnMode">顯示：整座森林</button>
+<button id="btnClear">🗑 清除所有點</button>
+<button id="btnReseed">🎲 換隨機種子重訓</button>
+</div>
+</section>
+
+<section class="card">
+<h2>📊 訓練結果</h2>
+<div class="stats">
+<div class="stat"><b id="stN">–</b><span>資料點數</span></div>
+<div class="stat"><b id="stAcc">–</b><span>訓練準確率</span></div>
+<div class="stat"><b id="stOob">–</b><span>Out-of-bag 誤差估計</span></div>
+<div class="stat"><b id="stNodes">–</b><span>平均每棵樹節點數</span></div>
+<div class="stat"><b id="stImp">–</b><span>特徵重要度 x / y</span></div>
+</div>
+<p class="sub">OOB（out-of-bag）誤差：每棵樹用 bootstrap 沒抽到的約 36.8% 樣本來評估該樹，再彙總成整座森林的泛化誤差估計，不需要另外切驗證集。關閉 bootstrap 時沒有 OOB 樣本，此欄顯示「—」。</p>
+<h3>🎯 探針點投票分佈 <span id="probePos" class="sub"></span></h3>
+<div id="votes"></div>
+<p class="sub" id="voteNote"></p>
+</section>
+
+<section class="card">
+<h2>🧮 演算法說明</h2>
+<p>每棵<strong>決策樹</strong>在每個節點，從候選特徵（x 或 y）中挑一個切分門檻，讓切分後的加權 <strong>Gini 不純度</strong> 1−Σ p<sub>k</sub>² 下降最多；遞迴切分直到深度上限、節點太小或已純淨。<strong>隨機森林</strong>的隨機性來自兩處：每棵樹用 <strong>bootstrap</strong>（有放回抽樣 n 個）訓練，且每個節點只從隨機子集的特徵中挑切分——樹彼此去相關，多數決投票後邊界比單棵樹平滑、較不易過擬合。用上方按鈕切換「單棵樹／整座森林」可直接對照：單棵樹邊界鋸齒狀、對噪聲敏感；森林則平滑許多。</p>
+<p>玩具規模說明：只有 2 個特徵（x、y），切分門檻取相鄰資料值的中點；特徵重要度以不純度下降總量計算（與 sklearn 的 impurity-based importance 同概念，但已知對高基數特徵有偏）。資料點上限 800 個以維持即時訓練。</p>
+</section>
+
+<footer>免責聲明：本頁為教育／示範用途的玩具實作，資料與模型皆在本機瀏覽器即時計算、不上傳；演算法為簡化版（2 特徵、無剪枝／校準），不應直接用於真實決策。</footer>
+</main>
+<script>
+'use strict';
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function randn(rng){let u=0,v=0;while(u===0)u=rng();while(v===0)v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+var COLORS=['#ff6b6b','#4dabff','#ffd43b'],NAMES=['類別 A','類別 B','類別 C'];
+var DOMAIN=1.25; // 資料座標範圍 [-DOMAIN, DOMAIN]
+
+/* ---------- 預設資料集 ---------- */
+function generateDataset(name,n,seed){
+  n=n||240;var rng=mulberry32(seed==null?42:seed),pts=[];
+  for(var i=0;i<n;i++){
+    var x,y,label;
+    if(name==='moons'){
+      var top=i%2===0,ang=rng()*Math.PI;
+      if(top){x=Math.cos(ang)*0.75-0.18;y=Math.sin(ang)*0.75-0.15;label=0;}
+      else{x=0.55-Math.cos(ang)*0.75;y=0.32-Math.sin(ang)*0.75;label=1;}
+      x+=randn(rng)*0.07;y+=randn(rng)*0.07;
+    }else if(name==='circles'){
+      var inner=i%2===0,a2=rng()*2*Math.PI,rad=inner?0.34:0.85;
+      x=Math.cos(a2)*rad+randn(rng)*0.05;y=Math.sin(a2)*rad+randn(rng)*0.05;label=inner?0:1;
+    }else if(name==='xor'){
+      x=(rng()*2-1)*0.95;y=(rng()*2-1)*0.95;
+      if(Math.abs(x)<0.08)x+=0.16*Math.sign(x||1);
+      if(Math.abs(y)<0.08)y+=0.16*Math.sign(y||1);
+      label=(x>0)===(y>0)?0:1;
+    }else{ // blobs 三類
+      label=i%3;var centers=[[-0.55,0.5],[0.6,0.45],[0,-0.55]];
+      x=centers[label][0]+randn(rng)*0.24;y=centers[label][1]+randn(rng)*0.24;
+    }
+    pts.push({x:Math.max(-DOMAIN,Math.min(DOMAIN,x)),y:Math.max(-DOMAIN,Math.min(DOMAIN,y)),label:label});
+  }
+  return pts;
+}
+var DATASETS={moons:'🌙 雙月亮',circles:'⭕ 同心圓',xor:'✖ XOR',blobs:'🫧 三團高斯'};
+
+/* ---------- 決策樹（Gini 切分） ---------- */
+function giniFromCounts(counts,total){
+  if(total===0)return 0;var s=0;
+  for(var k=0;k<counts.length;k++){var p=counts[k]/total;s+=p*p;}
+  return 1-s;
+}
+function classCounts(data,idx,nClasses){
+  var c=new Array(nClasses).fill(0);
+  idx.forEach(function(i){c[data[i].label]++;});
+  return c;
+}
+function bestSplit(data,idx,features,nClasses,minLeaf){
+  var total=idx.length,best=null;
+  var parentGini=giniFromCounts(classCounts(data,idx,nClasses),total);
+  features.forEach(function(f){
+    var sorted=idx.slice().sort(function(a,b){return data[a][f===0?'x':'y']-data[b][f===0?'x':'y'];});
+    var left=new Array(nClasses).fill(0),right=classCounts(data,idx,nClasses);
+    for(var i=0;i<sorted.length-1;i++){
+      var lab=data[sorted[i]].label;left[lab]++;right[lab]--;
+      var v0=data[sorted[i]][f===0?'x':'y'],v1=data[sorted[i+1]][f===0?'x':'y'];
+      if(v0===v1)continue;
+      var nL=i+1,nR=total-nL;
+      if(nL<minLeaf||nR<minLeaf)continue;
+      var wg=(nL*giniFromCounts(left,nL)+nR*giniFromCounts(right,nR))/total;
+      var gain=parentGini-wg;
+      if(!best||gain>best.gain)best={feature:f,threshold:(v0+v1)/2,gain:gain,weightedGini:wg};
+    }
+  });
+  return best;
+}
+function trainTree(data,idx,opts,rng,depth,importance){
+  depth=depth||0;
+  var counts=classCounts(data,idx,opts.nClasses);
+  var pred=0;for(var k=1;k<counts.length;k++)if(counts[k]>counts[pred])pred=k;
+  var node={prediction:pred,counts:counts,n:idx.length,depth:depth,leaf:true};
+  var pure=counts[pred]===idx.length;
+  if(pure||depth>=opts.maxDepth||idx.length<2*opts.minLeaf)return node;
+  var feats=[0,1];
+  if(opts.maxFeatures<2){feats=[rng()<0.5?0:1];}
+  var split=bestSplit(data,idx,feats,opts.nClasses,opts.minLeaf);
+  if(!split||split.gain<=1e-12)return node;
+  var key=split.feature===0?'x':'y',leftIdx=[],rightIdx=[];
+  idx.forEach(function(i){(data[i][key]<=split.threshold?leftIdx:rightIdx).push(i);});
+  if(!leftIdx.length||!rightIdx.length)return node;
+  if(importance)importance[split.feature]+=split.gain*idx.length;
+  node.leaf=false;node.feature=split.feature;node.threshold=split.threshold;node.gain=split.gain;
+  node.left=trainTree(data,leftIdx,opts,rng,depth+1,importance);
+  node.right=trainTree(data,rightIdx,opts,rng,depth+1,importance);
+  return node;
+}
+function predictTree(node,x,y){
+  while(!node.leaf){node=(node.feature===0?x:y)<=node.threshold?node.left:node.right;}
+  return node.prediction;
+}
+function countNodes(node){return node.leaf?1:1+countNodes(node.left)+countNodes(node.right);}
+function treeDepth(node){return node.leaf?node.depth:Math.max(treeDepth(node.left),treeDepth(node.right));}
+
+/* ---------- 隨機森林 ---------- */
+function trainForest(data,opts){
+  opts=Object.assign({nTrees:31,maxDepth:8,minLeaf:2,maxFeatures:1,bootstrap:true,seed:7},opts||{});
+  opts.nClasses=opts.nClasses||(data.length?Math.max.apply(null,data.map(function(p){return p.label;}))+1:2);
+  opts.nClasses=Math.max(2,opts.nClasses);
+  var rng=mulberry32(opts.seed),trees=[],importance=[0,0],n=data.length;
+  var oobVotes=data.map(function(){return new Array(opts.nClasses).fill(0);});
+  for(var t=0;t<opts.nTrees;t++){
+    var idx=[],inBag=new Array(n).fill(false);
+    if(opts.bootstrap&&n>0){
+      for(var i=0;i<n;i++){var j=Math.floor(rng()*n);idx.push(j);inBag[j]=true;}
+    }else{for(var i2=0;i2<n;i2++){idx.push(i2);inBag[i2]=true;}}
+    var tree=n?trainTree(data,idx,opts,rng,0,importance):{leaf:true,prediction:0,counts:[0,0],n:0,depth:0};
+    trees.push(tree);
+    if(opts.bootstrap){
+      for(var m=0;m<n;m++)if(!inBag[m])oobVotes[m][predictTree(tree,data[m].x,data[m].y)]++;
+    }
+  }
+  var impSum=importance[0]+importance[1];
+  var forest={trees:trees,opts:opts,nClasses:opts.nClasses,
+    importance:impSum>0?[importance[0]/impSum,importance[1]/impSum]:[0.5,0.5],oobVotes:oobVotes};
+  forest.oob=oobError(forest,data);
+  forest.trainAccuracy=data.length?data.filter(function(p){return predictForest(forest,p.x,p.y)===p.label;}).length/data.length:0;
+  return forest;
+}
+function voteDistribution(forest,x,y,limit){
+  var votes=new Array(forest.nClasses).fill(0);
+  var trees=limit?forest.trees.slice(0,limit):forest.trees;
+  trees.forEach(function(tr){votes[predictTree(tr,x,y)]++;});
+  var total=trees.length||1;
+  return{votes:votes,total:trees.length,probs:votes.map(function(v){return v/total;})};
+}
+function predictForest(forest,x,y,limit){
+  var vd=voteDistribution(forest,x,y,limit),best=0;
+  for(var k=1;k<vd.votes.length;k++)if(vd.votes[k]>vd.votes[best])best=k;
+  return best;
+}
+function oobError(forest,data){
+  if(!forest.opts.bootstrap||!data.length)return null;
+  var judged=0,wrong=0;
+  data.forEach(function(p,i){
+    var v=forest.oobVotes[i],tot=v.reduce(function(a,b){return a+b;},0);
+    if(tot===0)return;
+    var best=0;for(var k=1;k<v.length;k++)if(v[k]>v[best])best=k;
+    judged++;if(best!==p.label)wrong++;
+  });
+  return judged?{error:wrong/judged,judged:judged}:null;
+}
+
+/* ---------- UI ---------- */
+var state={data:generateDataset('moons',240,42),dataset:'moons',brush:0,mode:'forest',
+  probe:{x:0,y:0},seed:7,forest:null,
+  opts:{nTrees:31,maxDepth:8,minLeaf:2,maxFeatures:1,bootstrap:true}};
+function retrain(){
+  state.forest=trainForest(state.data,Object.assign({},state.opts,{seed:state.seed,nClasses:3}));
+  render();
+}
+function ctxOf(id){try{var c=document.getElementById(id);return c?c.getContext('2d'):null;}catch(e){return null;}}
+function toPx(v,size){return (v+DOMAIN)/(2*DOMAIN)*size;}
+function render(){
+  var ctx=ctxOf('board'),size=720;
+  if(ctx&&state.forest){
+    var grid=60,cell=size/grid,limit=state.mode==='single'?1:null;
+    for(var gy=0;gy<grid;gy++)for(var gx=0;gx<grid;gx++){
+      var x=-DOMAIN+2*DOMAIN*(gx+0.5)/grid,y=DOMAIN-2*DOMAIN*(gy+0.5)/grid;
+      var vd=voteDistribution(state.forest,x,y,limit);
+      var best=0;for(var k=1;k<vd.probs.length;k++)if(vd.probs[k]>vd.probs[best])best=k;
+      ctx.globalAlpha=0.16+0.5*vd.probs[best];
+      ctx.fillStyle=COLORS[best];
+      ctx.fillRect(gx*cell,gy*cell,cell+1,cell+1);
+    }
+    ctx.globalAlpha=1;
+    ctx.strokeStyle='rgba(255,255,255,.18)';ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(size/2,0);ctx.lineTo(size/2,size);ctx.moveTo(0,size/2);ctx.lineTo(size,size/2);ctx.stroke();
+    state.data.forEach(function(p){
+      ctx.beginPath();ctx.arc(toPx(p.x,size),size-toPx(p.y,size),6,0,2*Math.PI);
+      ctx.fillStyle=COLORS[p.label];ctx.fill();ctx.strokeStyle='#0a0d08';ctx.lineWidth=1.6;ctx.stroke();
+    });
+    // 探針
+    var px=toPx(state.probe.x,size),py=size-toPx(state.probe.y,size);
+    ctx.strokeStyle='#fff';ctx.lineWidth=2.4;
+    ctx.beginPath();ctx.moveTo(px-13,py);ctx.lineTo(px+13,py);ctx.moveTo(px,py-13);ctx.lineTo(px,py+13);ctx.stroke();
+    ctx.beginPath();ctx.arc(px,py,9,0,2*Math.PI);ctx.stroke();
+  }
+  renderStats();
+}
+function renderStats(){
+  var el=function(id){return document.getElementById(id);},f=state.forest;
+  if(!f||!el('stN'))return;
+  el('stN').textContent=state.data.length;
+  el('stAcc').textContent=state.data.length?(f.trainAccuracy*100).toFixed(1)+'%':'—';
+  el('stOob').textContent=f.oob?(f.oob.error*100).toFixed(1)+'%（'+f.oob.judged+' 點）':'—';
+  var avgNodes=f.trees.reduce(function(a,t){return a+countNodes(t);},0)/Math.max(1,f.trees.length);
+  el('stNodes').textContent=avgNodes.toFixed(1);
+  el('stImp').textContent=(f.importance[0]*100).toFixed(0)+'% / '+(f.importance[1]*100).toFixed(0)+'%';
+  var limit=state.mode==='single'?1:null;
+  var vd=voteDistribution(f,state.probe.x,state.probe.y,limit);
+  el('probePos').textContent='（x='+state.probe.x.toFixed(2)+', y='+state.probe.y.toFixed(2)+'，'+(state.mode==='single'?'僅第 1 棵樹':'共 '+vd.total+' 棵樹')+'）';
+  el('votes').innerHTML=vd.votes.map(function(v,k){
+    return '<div class="vote"><span style="min-width:64px"><span class="dot" style="background:'+COLORS[k]+'"></span> '+NAMES[k]+'</span>'+
+      '<div class="bar"><div class="fill" style="width:'+(vd.probs[k]*100)+'%;background:'+COLORS[k]+'"></div></div>'+
+      '<strong>'+v+' 票（'+(vd.probs[k]*100).toFixed(0)+'%）</strong></div>';
+  }).join('');
+  var pred=predictForest(f,state.probe.x,state.probe.y,limit);
+  el('voteNote').textContent='探針預測：'+NAMES[pred]+'。投票越接近平手，代表該位置越靠近決策邊界、模型越不確定。';
+}
+function addPoint(x,y,label){
+  if(state.data.length>=800)return false;
+  state.data.push({x:Math.max(-DOMAIN,Math.min(DOMAIN,x)),y:Math.max(-DOMAIN,Math.min(DOMAIN,y)),label:label});
+  return true;
+}
+function setDataset(name){
+  state.dataset=name;state.data=generateDataset(name,240,42);retrain();
+}
+function initUI(){
+  var row=document.getElementById('dsRow');if(!row)return;
+  Object.keys(DATASETS).forEach(function(k){
+    var b=document.createElement('button');b.textContent=DATASETS[k];b.dataset.ds=k;
+    if(k===state.dataset)b.className='on';
+    b.onclick=function(){row.querySelectorAll('button').forEach(function(x){x.classList.toggle('on',x.dataset.ds===k);});setDataset(k);};
+    row.appendChild(b);
+  });
+  document.querySelectorAll('.brush').forEach(function(b){
+    b.onclick=function(){
+      document.querySelectorAll('.brush').forEach(function(x){x.classList.toggle('on',x===b);});
+      state.brush=b.dataset.brush==='probe'||b.dataset.brush==='erase'?b.dataset.brush:+b.dataset.brush;
+    };
+  });
+  var board=document.getElementById('board'),drawing=false,last=null;
+  function pos(e){
+    var r=board.getBoundingClientRect();
+    var cx=(e.touches?e.touches[0].clientX:e.clientX),cy=(e.touches?e.touches[0].clientY:e.clientY);
+    return{x:-DOMAIN+2*DOMAIN*(cx-r.left)/r.width,y:DOMAIN-2*DOMAIN*(cy-r.top)/r.height};
+  }
+  function apply(e){
+    var p=pos(e);
+    if(state.brush==='probe'){state.probe=p;render();return;}
+    if(state.brush==='erase'){
+      state.data=state.data.filter(function(q){return Math.hypot(q.x-p.x,q.y-p.y)>0.09;});render();return;
+    }
+    if(last&&Math.hypot(p.x-last.x,p.y-last.y)<0.045)return;
+    last=p;if(addPoint(p.x,p.y,state.brush))render();
+  }
+  board.addEventListener('pointerdown',function(e){drawing=true;last=null;board.setPointerCapture&&e.pointerId!=null&&board.setPointerCapture(e.pointerId);apply(e);});
+  board.addEventListener('pointermove',function(e){if(drawing)apply(e);});
+  board.addEventListener('pointerup',function(){drawing=false;last=null;retrain();});
+  board.addEventListener('pointercancel',function(){drawing=false;});
+  var bind=function(id,vid,key,fmt){
+    document.getElementById(id).oninput=function(e){
+      state.opts[key]=+e.target.value;document.getElementById(vid).textContent=fmt?fmt(e.target.value):e.target.value;retrain();
+    };
+  };
+  bind('rngTrees','vTrees','nTrees');bind('rngDepth','vDepth','maxDepth');bind('rngLeaf','vLeaf','minLeaf');
+  document.getElementById('selFeat').onchange=function(e){state.opts.maxFeatures=+e.target.value;retrain();};
+  document.getElementById('chkBoot').onchange=function(e){state.opts.bootstrap=e.target.checked;retrain();};
+  document.getElementById('btnTrain').onclick=retrain;
+  document.getElementById('btnMode').onclick=function(e){
+    state.mode=state.mode==='forest'?'single':'forest';
+    e.target.textContent=state.mode==='forest'?'顯示：整座森林':'顯示：單棵樹（第 1 棵）';
+    render();
+  };
+  document.getElementById('btnClear').onclick=function(){state.data=[];retrain();};
+  document.getElementById('btnReseed').onclick=function(){state.seed=(state.seed*1103515245+12345)>>>0;retrain();};
+  retrain();
+}
+if(document.getElementById('dsRow'))initUI();else document.addEventListener('DOMContentLoaded',initUI);
+
+window.__app={mulberry32:mulberry32,randn:randn,DATASETS:DATASETS,generateDataset:generateDataset,
+  giniFromCounts:giniFromCounts,bestSplit:bestSplit,trainTree:trainTree,predictTree:predictTree,
+  countNodes:countNodes,treeDepth:treeDepth,trainForest:trainForest,predictForest:predictForest,
+  voteDistribution:voteDistribution,oobError:oobError,state:state,retrain:retrain,render:render,
+  addPoint:addPoint,setDataset:setDataset};
+</script>
+</body>
+</html>
